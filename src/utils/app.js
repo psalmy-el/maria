@@ -222,34 +222,63 @@ app.get('/api/products/:id', async (req, res) => {
 
 // ================================
 // Create product route
-app.post('/api/products', isAdmin, upload.single('image'), async (req, res) => {
+app.post('/api/products', isAdmin, upload.array('image', 4), async (req, res) => {
   try {
+    console.log('Files received:', req.files); // Debug log
+    console.log('Body received:', req.body); // Debug log
+
+    // Validate that at least one image was uploaded
+    if (!req.files || req.files.length === 0) {
+      req.flash('error', 'At least one image is required');
+      return res.redirect('/admin/products/new');
+    }
+
+    // Validate maximum 4 images
+    if (req.files.length > 4) {
+      req.flash('error', 'Maximum 4 images allowed');
+      return res.redirect('/admin/products/new');
+    }
+
+    // Process uploaded images (works for 1 or multiple images)
+    const images = req.files.map((file, index) => ({
+      url: `/uploads/${file.filename}`,
+      isMain: index === 0 // First image is always the main image
+    }));
+
+    console.log(`Processing ${images.length} image(s):`, images); // Debug log
+
     const product = new Product({
       name: req.body.name,
-      price: parseFloat(req.body.price),
       description: req.body.description,
       category: req.body.category,
-      stock: parseInt(req.body.stock) || 0,
-      image: req.file ? `/uploads/${req.file.filename}` : '/images/default-product.png'
+      images: images // This works whether you have 1 or multiple images
     });
 
-
     const savedProduct = await product.save();
-    console.log('Saved Product:', savedProduct); // Debug after saving
+    console.log('Saved Product:', savedProduct);
 
-    req.flash('success', 'Product created successfully!');
+    // Different success messages based on image count
+    const imageCount = images.length;
+    const message = imageCount === 1 
+      ? 'Product created successfully with 1 image!' 
+      : `Product created successfully with ${imageCount} images!`;
+    
+    req.flash('success', message);
     res.redirect('/admin/products/list');
   } catch (err) {
+    console.error('Product creation error:', err);
     req.flash('error', err.message);
     res.redirect('/admin/products/new');
   }
 });
-// ===========================
 
 // =================================
-// Update product
-app.put('/api/products/:id', isAdmin, upload.single('image'), async (req, res) => {
+// Update product - FIXED
+app.put('/api/products/:id', isAdmin, upload.array('image', 4), async (req, res) => {
   try {
+    console.log('Update - Files received:', req.files); // Debug log
+    console.log('Update - Body received:', req.body); // Debug log
+
     // Validate required fields
     if (!req.body.name || !req.body.description || !req.body.category) {
       req.flash('error', 'Name, description and category are required');
@@ -262,19 +291,31 @@ app.put('/api/products/:id', isAdmin, upload.single('image'), async (req, res) =
       category: req.body.category,
     };
 
-    // Handle image update
-    if (req.file) {
-    updateData.image = `/uploads/${req.file.filename}`;
-    
-    // Delete old image if exists
-    const oldProduct = await Product.findById(req.params.id);
-    if (oldProduct.image && !oldProduct.image.includes('default-product')) {
-      const oldImagePath = path.join(__dirname, '../public', oldProduct.image);
-      fs.unlink(oldImagePath, err => {
-        if (err) console.error('Error deleting old image:', err);
-      });
+    // Handle new images if uploaded
+    if (req.files && req.files.length > 0) {
+      // Get old product to delete old images
+      const oldProduct = await Product.findById(req.params.id);
+      
+      // Delete old image files
+      if (oldProduct && oldProduct.images && oldProduct.images.length > 0) {
+        oldProduct.images.forEach(img => {
+          if (!img.url.includes('default-product')) {
+            const oldImagePath = path.join(__dirname, '../../public', img.url);
+            fs.unlink(oldImagePath, err => {
+              if (err) console.error('Error deleting old image:', err);
+            });
+          }
+        });
+      }
+
+      // Process new images
+      updateData.images = req.files.map((file, index) => ({
+        url: `/uploads/${file.filename}`,
+        isMain: index === 0
+      }));
+
+      console.log('New images processed:', updateData.images); // Debug log
     }
-  }
 
     const product = await Product.findByIdAndUpdate(
       req.params.id,
@@ -283,18 +324,21 @@ app.put('/api/products/:id', isAdmin, upload.single('image'), async (req, res) =
     );
     
     if (!product) {
+      req.flash('error', 'Product not found');
       return res.redirect('/admin/products/list');
     }
+
+    req.flash('success', 'Product updated successfully!');
     res.redirect('/admin/products/list');
   } catch (err) {
-    console.error(err);
+    console.error('Product update error:', err);
+    req.flash('error', err.message);
     res.redirect(`/admin/products/edit/${req.params.id}`);
   }
 });
-// ==================================
 
 // =================================
-// Delete product
+// Delete product - FIXED
 app.delete('/api/products/:id', isAdmin, async (req, res) => {
   try {
     const product = await Product.findByIdAndDelete(req.params.id);
@@ -303,11 +347,15 @@ app.delete('/api/products/:id', isAdmin, async (req, res) => {
       return res.redirect('/admin/products/list');
     }
 
-    // Optional: Delete associated image file
-    if (product.image && !product.image.includes('default-product')) {
-      const imagePath = path.join(__dirname, '../public', product.image);
-      fs.unlink(imagePath, err => {
-        if (err) console.error('Error deleting image:', err);
+    // Delete all associated image files
+    if (product.images && product.images.length > 0) {
+      product.images.forEach(img => {
+        if (!img.url.includes('default-product')) {
+          const imagePath = path.join(__dirname, '../../public', img.url);
+          fs.unlink(imagePath, err => {
+            if (err) console.error('Error deleting image:', err);
+          });
+        }
       });
     }
 
